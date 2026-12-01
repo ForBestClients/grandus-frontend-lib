@@ -370,7 +370,13 @@ export const arrayToPath = array => {
 };
 
 export const paramsToPath = params => {
-  return arrayToPath(flatMap(params, (value, key) => [key, value]));
+  // Skip parameters without value - they would produce an empty path
+  // segment ("//") in the filter URL.
+  return arrayToPath(
+    flatMap(params, (value, key) =>
+      isEmpty(value) || !key ? [] : [key, value],
+    ),
+  );
 };
 
 export const isActive = (parameterTitle, parameterValueTitle, selected) => {
@@ -410,4 +416,194 @@ export const getFilterUrl = (
   );
 
   return get(urlSegments, 'as', '');
+};
+
+/*
+ * Filter path validation
+ * ----------------------
+ * /kategoria/<category>/<param>/<value>[,<value>]/...
+ */
+
+// RESERVED_URI_PARTS key -> property of filter data (/api/v2/filters) with values
+const FILTER_DATA_KEYS = {
+  availability: 'availability',
+  storeLocation: 'storeLocations',
+  condition: 'conditions',
+  store: 'stores',
+  status: 'statuses',
+  tags: 'tags',
+  brand: 'brands',
+};
+
+// URL parameters which are valid but whose values are not part of filter data
+const FILTER_PARAMS_WITHOUT_VALUES = ['marketing-set'];
+
+const PRICE_VALUE_REGEX = /^\d+(\.\d+)?$/;
+
+const safeDecodeURIComponent = value => {
+  try {
+    return decodeURIComponent(value);
+  } catch (e) {
+    return null;
+  }
+};
+
+const splitFilterValues = value => split(value, ',');
+
+const getFilterItemUrlValues = item => {
+  if (!isObject(item)) {
+    return isString(item) || typeof item === 'number' ? [String(item)] : [];
+  }
+
+  const values = [];
+  if (get(item, 'urlName') !== undefined && get(item, 'urlName') !== null) {
+    values.push(String(item.urlName));
+  }
+  if (get(item, 'v2-value') !== undefined && get(item, 'v2-value') !== null) {
+    values.push(String(item['v2-value']));
+  }
+  if (isEmpty(values)) {
+    const fallback = get(item, 'value', get(item, 'name'));
+    if (fallback !== undefined && fallback !== null) {
+      values.push(String(fallback));
+    }
+  }
+
+  return map(values, value => safeDecodeURIComponent(value) ?? value);
+};
+
+/**
+ * Map of allowed URL values per URL parameter title, built from filter data.
+ *
+ * @param {object} filterData `data` of /api/v2/filters response
+ * @returns {Object<string, Set<string>>}
+ */
+export const getAllowedFilterValues = (filterData = {}) => {
+  const allowed = {};
+
+  const addValues = (urlTitle, values) => {
+    if (!urlTitle) {
+      return;
+    }
+    if (!allowed[urlTitle]) {
+      allowed[urlTitle] = new Set();
+    }
+    map(values, item => {
+      map(getFilterItemUrlValues(item), value => allowed[urlTitle].add(value));
+    });
+  };
+
+  map(get(filterData, 'parameters', []), parameter => {
+    addValues(get(parameter, 'urlTitle'), get(parameter, 'values', []));
+  });
+
+  map(RESERVED_URI_PARTS, reserved => {
+    if (isArray(reserved.key)) {
+      return;
+    }
+    const dataKey = FILTER_DATA_KEYS[reserved.key];
+    if (dataKey) {
+      addValues(reserved.urlTitle, get(filterData, dataKey, []));
+    }
+  });
+
+  return allowed;
+};
+
+/**
+ * Structural check of filter path segments (no API data needed):
+ * even number of segments, no empty segment / value, no duplicate parameter.
+ *
+ * @param {string[]} segments catch-all route segments
+ * @returns {boolean}
+ */
+export const isFilterPathShapeValid = segments => {
+  if (isEmpty(segments)) {
+    return true;
+  }
+
+  if (!isArray(segments) || segments.length % 2 !== 0) {
+    return false;
+  }
+
+  const keys = [];
+
+  for (let i = 0; i < segments.length; i += 2) {
+    const key = safeDecodeURIComponent(segments[i]);
+    const value = safeDecodeURIComponent(segments[i + 1]);
+
+    if (!key || !key.trim() || !value || !value.trim()) {
+      return false;
+    }
+
+    if (indexOf(keys, key) >= 0) {
+      return false;
+    }
+    keys.push(key);
+
+    if (splitFilterValues(value).some(v => !v || !v.trim())) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/**
+ * Full check of filter path segments against filter data of the category
+ * (unfiltered /api/v2/filters response for the category / campaign).
+ *
+ * @param {string[]} segments catch-all route segments
+ * @param {object} filterData `data` of /api/v2/filters response
+ * @returns {boolean}
+ */
+export const isFilterPathValid = (segments, filterData = {}) => {
+  if (isEmpty(segments)) {
+    return true;
+  }
+
+  if (!isFilterPathShapeValid(segments)) {
+    return false;
+  }
+
+  const allowed = getAllowedFilterValues(filterData);
+  const priceUrlTitle = get(
+    find(RESERVED_URI_PARTS, ['hash', 'price']),
+    'urlTitle',
+  );
+  const reservedWithoutData = map(
+    RESERVED_URI_PARTS.filter(
+      reserved => !isArray(reserved.key) && !FILTER_DATA_KEYS[reserved.key],
+    ),
+    'urlTitle',
+  );
+
+  for (let i = 0; i < segments.length; i += 2) {
+    const key = safeDecodeURIComponent(segments[i]);
+    const values = splitFilterValues(safeDecodeURIComponent(segments[i + 1]));
+
+    if (priceUrlTitle && key === priceUrlTitle) {
+      if (
+        values.length !== 2 ||
+        !values.every(value => PRICE_VALUE_REGEX.test(value))
+      ) {
+        return false;
+      }
+      continue;
+    }
+
+    if (
+      indexOf(FILTER_PARAMS_WITHOUT_VALUES, key) >= 0 ||
+      indexOf(reservedWithoutData, key) >= 0
+    ) {
+      continue;
+    }
+
+    const allowedValues = allowed[key];
+    if (!allowedValues || !values.every(value => allowedValues.has(value))) {
+      return false;
+    }
+  }
+
+  return true;
 };

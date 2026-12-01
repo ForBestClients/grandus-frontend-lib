@@ -168,11 +168,18 @@ export const getMetaData = (
     metaDataOg.images = [imageData];
   }
 
+  // canonical: absolute URL or path (resolved against metadataBase from app/layout.jsx).
+  // Accepts options.canonical or options.alternates.canonical.
   const alternates = {};
-  const canonical = get(options, 'alternates.canonical', false);
+  const canonical = get(
+    options,
+    'canonical',
+    get(options, 'alternates.canonical', false),
+  );
 
   if (canonical) {
     alternates.canonical = canonical;
+    metaDataOg.url = canonical;
   }
 
   const robotsDefault = !(
