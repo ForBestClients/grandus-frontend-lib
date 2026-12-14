@@ -71,7 +71,8 @@ if (indexOf(disabledUriParts, 'status') < 0) {
 if (indexOf(disabledUriParts, 'store') < 0) {
   parts.push({
     key: 'store',
-    urlTitle: 'velkost',
+    // overridable: a shop can have a product parameter with the same url name
+    urlTitle: process.env.GRANDUS_STORE_URI_PART || 'velkost',
     title: 'Veľkosť', //@todo translation
     priority: 7,
   });
